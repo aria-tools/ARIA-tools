@@ -163,6 +163,13 @@ def create_parser():
         default='info', 
         help='Logger log level. Default: info.'
     )
+    parser.add_argument(
+        '--bandwidth', dest='bandwidth', default=None, type=str,
+        choices=('4000', '2000', '7700', '0500', '0000'),
+        help='Specify NISAR bandwidth mode to filter products. '
+             'Warns if multiple bandwidths are mixed. Default captures '
+             'all.'
+    )
     return parser
 
 
@@ -522,7 +529,8 @@ def main():
         url_version=args.version, nc_version=args.nc_version,
         verbose=args.verbose, tropo_models=args.tropo_models,
         layers=args.layers, croptounion=args.croptounion, runlog=runlog,
-        demfile=args.demfile, mask=args.mask)
+        demfile=args.demfile, mask=args.mask,
+        bandwidth=args.bandwidth)
 
     LOGGER.info('Extracting and merging product bounding boxes')
     (standardproduct_info.products[0], standardproduct_info.products[1],
