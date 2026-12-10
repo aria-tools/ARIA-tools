@@ -359,8 +359,9 @@ def export_ionosphere(
     # Update VRT
     if verbose:
         LOGGER.info(f'Writing {output_iono}, {output_iono.with_suffix(".vrt")}')
+    vrt_opts = osgeo.gdal.TranslateOptions(format='VRT', noData=0.0)
     osgeo.gdal.Translate(
-        str(output_iono.with_suffix(".vrt")), str(output_iono), format="VRT"
+        str(output_iono.with_suffix('.vrt')), str(output_iono), options=vrt_opts
     )
 
     # Remove temp files

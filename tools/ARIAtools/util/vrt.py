@@ -515,13 +515,26 @@ def layerCheck(
 
 
 def get_basic_attrs(fname):
-    """ Access product dimensions and nodata values """
+    """Access product dimensions and nodata values."""
     data_set = osgeo.gdal.Open(fname)
     width = data_set.RasterXSize
     height = data_set.RasterYSize
     geo_trans = data_set.GetGeoTransform()
     proj = data_set.GetProjection()
-    no_data = data_set.GetRasterBand(1).GetNoDataValue()
+
+    band = data_set.GetRasterBand(1)
+    no_data = band.GetNoDataValue()
+
+    if no_data is None:
+        float_types = (
+            osgeo.gdal.GDT_Float32,
+            osgeo.gdal.GDT_Float64,
+            osgeo.gdal.GDT_CFloat32,
+            osgeo.gdal.GDT_CFloat64,
+        )
+        no_data = np.nan if band.DataType in float_types else 0
+
+    band = None
     data_set = None
     return width, height, geo_trans, proj, no_data
 

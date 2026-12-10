@@ -379,6 +379,9 @@ def generate_stack(aria_prod, stack_layer, output_file_name,
     width, height, geo_trans, projection, no_data = \
         ARIAtools.util.vrt.get_basic_attrs(dlist[0])
 
+    if no_data is None:
+        no_data = 0 if data_type == 'Int16' else np.nan
+
     # setting up a subset of the stack
     ymin, ymax, xmin, xmax = [0, height, 0, width]
 

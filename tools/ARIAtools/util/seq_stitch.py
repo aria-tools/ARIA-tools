@@ -616,8 +616,13 @@ def product_stitch_sequential(input_unw_files: List[str],
         if verbose:
             LOGGER.info(f'Writing {output}, {output.with_suffix(".vrt")}')
 
+        stack_nodata = -1.0 if output == output_conn else 0.0
+        vrt_opts = osgeo.gdal.TranslateOptions(
+            format='VRT', noData=stack_nodata
+        )
         osgeo.gdal.Translate(
-            str(output.with_suffix('.vrt')), str(output), format="VRT")
+            str(output.with_suffix('.vrt')), str(output), options=vrt_opts
+        )
 
         # Remove temp files
         for suffix in [None, '.vrt', '.xml', '.hdr', '.aux.xml', '.tif']:

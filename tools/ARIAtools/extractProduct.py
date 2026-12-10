@@ -335,6 +335,16 @@ def crop_only_manager(outname, lyrname, ifg_tag, gdal_warp_kwargs):
     """
     LOGGER.debug('Cropping %s - %s', ifg_tag, lyrname)
 
+    ds_old_vrt = osgeo.gdal.Open(outname + '.vrt', osgeo.gdal.GA_ReadOnly)
+    old_nodata = (
+        ds_old_vrt.GetRasterBand(1).GetNoDataValue()
+        if ds_old_vrt is not None
+        else None
+    )
+    ds_old_vrt = None
+    if old_nodata is None:
+        old_nodata = 0 if lyrname == 'connectedComponents' else np.nan
+
     tmp_crop = outname + '_crop.tmp.tif'
     if os.path.exists(tmp_crop):
         os.remove(tmp_crop)
@@ -371,7 +381,12 @@ def crop_only_manager(outname, lyrname, ifg_tag, gdal_warp_kwargs):
     # Update VRT safely via explicit dataset handle
     ds_src = osgeo.gdal.Open(outname, osgeo.gdal.GA_ReadOnly)
     if ds_src is not None:
-        ds_trans = osgeo.gdal.Translate(outname + '.vrt', ds_src, format='VRT')
+        vrt_opts = osgeo.gdal.TranslateOptions(
+            format='VRT', noData=old_nodata
+        )
+        ds_trans = osgeo.gdal.Translate(
+            outname + '.vrt', ds_src, options=vrt_opts
+        )
         if ds_trans is not None:
             ds_trans.FlushCache()
         ds_trans = None
@@ -2207,6 +2222,20 @@ def export_product_worker(
                 outputFormatPhys, verbose=verbose)
 
         elif layer != 'unwrappedPhase' and layer != 'connectedComponents':
+            first_src = product[0] if isinstance(product, list) else product
+            ds_probe = osgeo.gdal.Open(first_src, osgeo.gdal.GA_ReadOnly)
+            layer_nodata = (
+                ds_probe.GetRasterBand(1).GetNoDataValue()
+                if ds_probe is not None
+                else None
+            )
+            ds_probe = None
+            if layer_nodata is None:
+                layer_nodata = np.nan
+
+            vrt_warp_kwargs = gdal_warp_kwargs.copy()
+            vrt_warp_kwargs['dstNodata'] = layer_nodata
+            vrt_warp_options = osgeo.gdal.WarpOptions(**vrt_warp_kwargs)
 
             if is_nisar_file:
 
@@ -2297,7 +2326,9 @@ def export_product_worker(
 
                     if outputFormat == 'VRT':
                         ds = osgeo.gdal.Warp(
-                            outname + '.vrt', warp_inputs, options=warp_options
+                            outname + '.vrt',
+                            warp_inputs,
+                            options=vrt_warp_options,
                         )
                         if ds is not None:
                             ds.FlushCache()
@@ -2341,7 +2372,7 @@ def export_product_worker(
                         ds = osgeo.gdal.Warp(
                             outname + '.vrt',
                             outname + '_uncropped.vrt',
-                            options=warp_options
+                            options=vrt_warp_options,
                         )
                         if ds is not None:
                             ds.FlushCache()
@@ -2389,10 +2420,14 @@ def export_product_worker(
                         ds_trans = None
 
             if os.path.exists(outname):
+                vrt_nodata = np.nan if layer == 'amplitude' else layer_nodata
                 ds_src = osgeo.gdal.Open(outname, osgeo.gdal.GA_ReadOnly)
                 if ds_src is not None:
+                    vrt_opts = osgeo.gdal.TranslateOptions(
+                        format='VRT', noData=vrt_nodata
+                    )
                     ds_trans = osgeo.gdal.Translate(
-                        outname + '.vrt', ds_src, format="VRT"
+                        outname + '.vrt', ds_src, options=vrt_opts
                     )
                     if ds_trans is not None:
                         ds_trans.FlushCache()
@@ -3364,9 +3399,12 @@ def finalize_metadata(outname, bbox_bounds, arrres, dem_bounds, prods_TOTbbox,
         float(np.nanmin(final_array)), float(np.nanmax(final_array)))
     final_array = None
 
-    translate_options = osgeo.gdal.TranslateOptions(format="VRT")
+    translate_options = osgeo.gdal.TranslateOptions(
+        format='VRT', noData=np.nan
+    )
     vrt_ds = osgeo.gdal.Translate(
-        outname + '.vrt', ds_target, options=translate_options)
+        outname + '.vrt', ds_target, options=translate_options
+    )
     if vrt_ds is None:
         ds_target = None
         raise RuntimeError(f'Could not create VRT for {outname}')
