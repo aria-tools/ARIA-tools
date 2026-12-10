@@ -282,12 +282,20 @@ def write_GUNW_array(output_filename: Union[str, Path],
     if verbose:
         print(f'Writing {output}')
 
+    nodata_val = (
+        np.nan
+        if isinstance(nodata, str) and nodata.upper() == 'NAN'
+        else nodata
+    )
+
     for i in range(num_bands):
         band = out_ds.GetRasterBand(i + 1)
         if num_bands > 1:
             band.WriteArray(array[i])
         else:
             band.WriteArray(array)
+        if nodata_val is not None:
+            band.SetNoDataValue(float(nodata_val))
         band.FlushCache()
         band.ComputeStatistics(False)
 
