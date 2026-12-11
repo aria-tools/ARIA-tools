@@ -567,3 +567,169 @@ def get_hgt_meta(fname, field):
     ds = None # Close immediately
 
     return val
+
+
+def debias_s1_metadata_frames(
+        metadata_arr, out_dir, ifg, proj, hgt_field,
+        offset_threshold=1.0, min_overlap_pixels=50):
+    """De-bias S1 geometry frames when large inter-frame offsets occur."""
+    if len(metadata_arr) <= 1:
+        return metadata_arr, []
+
+    frame_grids = []
+    for idx, src_subds in enumerate(metadata_arr):
+        ds_probe = osgeo.gdal.Open(src_subds, osgeo.gdal.GA_ReadOnly)
+        if ds_probe is None:
+            return metadata_arr, []
+        src_nodata = ds_probe.GetRasterBand(1).GetNoDataValue()
+        src_proj = ds_probe.GetProjection() or proj
+        ds_probe = None
+
+        warp_opts = osgeo.gdal.WarpOptions(
+            format='MEM',
+            dstSRS=src_proj,
+            dstNodata=np.nan,
+            multithread=False,
+        )
+        ds_mem = osgeo.gdal.Warp('', src_subds, options=warp_opts)
+        if ds_mem is None:
+            return metadata_arr, []
+        arr = ds_mem.ReadAsArray().astype(np.float64)
+        gt = ds_mem.GetGeoTransform()
+        w = ds_mem.RasterXSize
+        h = ds_mem.RasterYSize
+        ds_mem = None
+
+        if arr.ndim == 2:
+            arr = arr[np.newaxis, ...]
+        arr[~np.isfinite(arr)] = np.nan
+        if src_nodata is not None and np.isfinite(src_nodata):
+            arr[np.isclose(arr, float(src_nodata))] = np.nan
+        arr[np.isclose(arr, 0.0)] = np.nan
+
+        frame_grids.append({
+            'index': idx,
+            'source': src_subds,
+            'arr': arr,
+            'gt': gt,
+            'proj': src_proj,
+            'width': w,
+            'height': h,
+            'offset': 0.0,
+        })
+
+    def _south_lat(item):
+        gt_i = item['gt']
+        y_edge = gt_i[3] + gt_i[5] * item['height']
+        return min(gt_i[3], y_edge)
+
+    ordered = sorted(frame_grids, key=_south_lat)
+    any_adjusted = False
+
+    for prev_item, curr_item in zip(ordered[:-1], ordered[1:]):
+        p_gt = prev_item['gt']
+        c_gt = curr_item['gt']
+        if (p_gt[1] <= 0 or p_gt[5] >= 0 or c_gt[1] <= 0 or c_gt[5] >= 0
+                or not np.isclose(p_gt[1], c_gt[1], rtol=1e-4, atol=1e-7)
+                or not np.isclose(p_gt[5], c_gt[5], rtol=1e-4, atol=1e-7)):
+            continue
+
+        dx = p_gt[1]
+        dy = p_gt[5]
+        p_w, p_s = p_gt[0], p_gt[3] + p_gt[5] * prev_item['height']
+        p_e, p_n = p_gt[0] + p_gt[1] * prev_item['width'], p_gt[3]
+
+        c_w, c_s = c_gt[0], c_gt[3] + c_gt[5] * curr_item['height']
+        c_e, c_n = c_gt[0] + c_gt[1] * curr_item['width'], c_gt[3]
+
+        ov_w = max(p_w, c_w)
+        ov_e = min(p_e, c_e)
+        ov_s = max(p_s, c_s)
+        ov_n = min(p_n, c_n)
+
+        if ov_e <= ov_w or ov_n <= ov_s:
+            continue
+
+        p_x0 = max(0, int(np.floor((ov_w - p_w) / dx)))
+        p_x1 = min(prev_item['width'], int(np.ceil((ov_e - p_w) / dx)))
+        p_y0 = max(0, int(np.floor((p_n - ov_n) / abs(dy))))
+        p_y1 = min(prev_item['height'], int(np.ceil((p_n - ov_s) / abs(dy))))
+
+        c_x0 = max(0, int(np.floor((ov_w - c_w) / dx)))
+        c_x1 = min(curr_item['width'], int(np.ceil((ov_e - c_w) / dx)))
+        c_y0 = max(0, int(np.floor((c_n - ov_n) / abs(dy))))
+        c_y1 = min(curr_item['height'], int(np.ceil((c_n - ov_s) / abs(dy))))
+
+        ny_ov = min(p_y1 - p_y0, c_y1 - c_y0)
+        nx_ov = min(p_x1 - p_x0, c_x1 - c_x0)
+        if ny_ov <= 0 or nx_ov <= 0:
+            continue
+
+        prev_b1 = prev_item['arr'][0, p_y0:p_y0 + ny_ov, p_x0:p_x0 + nx_ov]
+        curr_b1 = curr_item['arr'][0, c_y0:c_y0 + ny_ov, c_x0:c_x0 + nx_ov]
+        valid = np.isfinite(prev_b1) & np.isfinite(curr_b1)
+
+        if int(np.sum(valid)) >= min_overlap_pixels:
+            delta = float(np.nanmean(prev_b1[valid] - curr_b1[valid]))
+            if abs(delta) >= offset_threshold:
+                curr_item['offset'] = delta
+                curr_item['arr'] = curr_item['arr'] + delta
+                any_adjusted = True
+                LOGGER.warning(
+                    'Large metadata offset detected (%.4f deg >= %.4f deg); '
+                    'de-biasing frame %d for %s',
+                    delta,
+                    offset_threshold,
+                    curr_item['index'],
+                    ifg,
+                )
+
+    if not any_adjusted:
+        return metadata_arr, []
+
+    adj_sources = []
+    temp_paths = []
+    gtiff_drv = osgeo.gdal.GetDriverByName('GTiff')
+    hgt_meta = (
+        get_hgt_meta(metadata_arr[0], hgt_field)
+        if hgt_field is not None
+        else None
+    )
+
+    for item in frame_grids:
+        if item['offset'] == 0.0:
+            adj_sources.append(item['source'])
+            continue
+
+        tif_path = os.path.join(
+            out_dir, f"temp_{ifg}_debias_f{item['index']:02d}.tif"
+        )
+        vrt_path = tif_path + '.vrt'
+        for path_to_rm in (tif_path, vrt_path):
+            if os.path.exists(path_to_rm):
+                os.remove(path_to_rm)
+
+        nbands, h, w = item['arr'].shape
+        ds_out = gtiff_drv.Create(
+            tif_path, w, h, nbands, osgeo.gdal.GDT_Float32
+        )
+        ds_out.SetGeoTransform(item['gt'])
+        ds_out.SetProjection(item['proj'])
+        for b_idx in range(nbands):
+            band = ds_out.GetRasterBand(b_idx + 1)
+            band.WriteArray(item['arr'][b_idx].astype(np.float32))
+            band.SetNoDataValue(np.nan)
+            band.FlushCache()
+        ds_out = None
+
+        ds_vrt = osgeo.gdal.BuildVRT(vrt_path, [tif_path], srcNodata=np.nan)
+        if ds_vrt is not None:
+            if hgt_field is not None and hgt_meta:
+                ds_vrt.SetMetadataItem(hgt_field, hgt_meta)
+            ds_vrt.FlushCache()
+        ds_vrt = None
+
+        adj_sources.append(vrt_path)
+        temp_paths.extend([tif_path, vrt_path])
+
+    return adj_sources, temp_paths
