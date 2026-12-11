@@ -1572,14 +1572,30 @@ def prep_metadatalayers(
                         proj, driver, hgt_field, sign_multiplier,
                         dem=dem)
             else:
-                ds_vrt = osgeo.gdal.BuildVRT(outname + '.vrt', metadata_arr)
-                
-                ds_src = osgeo.gdal.Open(metadata_arr[0])
+                debias_lyrs = ('incidenceAngle', 'lookAngle', 'azimuthAngle')
+                temp_debias_paths = []
+                if layer in debias_lyrs:
+                    src_list, temp_debias_paths = (
+                        ARIAtools.util.vrt.debias_s1_metadata_frames(
+                            metadata_arr, out_dir, ifg, proj, hgt_field
+                        )
+                    )
+                else:
+                    src_list = metadata_arr
+
+                ds_vrt = osgeo.gdal.BuildVRT(outname + '.vrt', src_list)
+
+                ds_src = osgeo.gdal.Open(src_list[0])
                 hgt_val = ds_src.GetMetadataItem(hgt_field)
                 ds_src = None
 
-                ds_vrt.SetMetadataItem(hgt_field, hgt_val)
-                ds_vrt.FlushCache()
+                if ds_vrt is not None:
+                    ds_vrt.SetMetadataItem(hgt_field, hgt_val)
+                    if temp_debias_paths:
+                        ds_vrt.SetMetadataItem(
+                            'ARIA_DEBIASED_NODATA', 'nan'
+                        )
+                    ds_vrt.FlushCache()
                 ds_vrt = None
 
     return hgt_field, ref_outname
@@ -2220,6 +2236,16 @@ def export_product_worker(
                 outname, bounds, arrres, dem_bounds, prods_TOTbbox,
                 dem_expanded, lat, lon, hgt_field, product, is_nisar_file,
                 outputFormatPhys, verbose=verbose)
+
+            debias_pattern = os.path.join(
+                os.path.dirname(outname),
+                f'temp_{ifg_tag}_debias_f*',
+            )
+            for tmp_debias in glob.glob(debias_pattern):
+                try:
+                    os.remove(tmp_debias)
+                except OSError:
+                    pass
 
         elif layer != 'unwrappedPhase' and layer != 'connectedComponents':
             first_src = product[0] if isinstance(product, list) else product
@@ -3079,14 +3105,26 @@ def finalize_metadata(outname, bbox_bounds, arrres, dem_bounds, prods_TOTbbox,
         dem_bounds[2] + pad_cells * dem_arrres[0],
         dem_bounds[3] + pad_cells * dem_arrres[1],
     ]
+
+    ds_debias_meta = osgeo.gdal.Open(tmp_name, osgeo.gdal.GA_ReadOnly)
+    debiased_nodata_str = (
+        ds_debias_meta.GetMetadataItem('ARIA_DEBIASED_NODATA')
+        if ds_debias_meta is not None
+        else None
+    )
+    ds_debias_meta = None
+
     with osgeo.gdal.config_options({"GDAL_NUM_THREADS": num_threads}):
         warp_kwargs = {
             'format': 'MEM', 'outputBounds': padded_bounds,
             'multithread': False}
+        if debiased_nodata_str is not None:
+            warp_kwargs['srcNodata'] = float(debiased_nodata_str)
         if dem.GetProjection():
             # outputBounds are expressed in the DEM CRS.
             warp_kwargs['dstSRS'] = dem.GetProjection()
         warp_options = osgeo.gdal.WarpOptions(**warp_kwargs)
+
         ds_warp = osgeo.gdal.Warp('', warp_src, options=warp_options)
         if ds_warp is None:
             raise RuntimeError(
