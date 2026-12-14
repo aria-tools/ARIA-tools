@@ -578,34 +578,22 @@ def debias_s1_metadata_frames(
 
     frame_grids = []
     for idx, src_subds in enumerate(metadata_arr):
-        ds_probe = osgeo.gdal.Open(src_subds, osgeo.gdal.GA_ReadOnly)
-        if ds_probe is None:
+        ds_src = osgeo.gdal.Open(src_subds, osgeo.gdal.GA_ReadOnly)
+        if ds_src is None:
             return metadata_arr, []
-        src_nodata = ds_probe.GetRasterBand(1).GetNoDataValue()
-        src_proj = ds_probe.GetProjection() or proj
-        ds_probe = None
-
-        warp_opts = osgeo.gdal.WarpOptions(
-            format='MEM',
-            dstSRS=src_proj,
-            dstNodata=np.nan,
-            multithread=False,
-        )
-        ds_mem = osgeo.gdal.Warp('', src_subds, options=warp_opts)
-        if ds_mem is None:
-            return metadata_arr, []
-        arr = ds_mem.ReadAsArray().astype(np.float64)
-        gt = ds_mem.GetGeoTransform()
-        w = ds_mem.RasterXSize
-        h = ds_mem.RasterYSize
-        ds_mem = None
+        src_nodata = ds_src.GetRasterBand(1).GetNoDataValue()
+        src_proj = ds_src.GetProjection() or proj
+        gt = ds_src.GetGeoTransform()
+        w = ds_src.RasterXSize
+        h = ds_src.RasterYSize
+        arr = ds_src.ReadAsArray().astype(np.float64)
+        ds_src = None
 
         if arr.ndim == 2:
             arr = arr[np.newaxis, ...]
         arr[~np.isfinite(arr)] = np.nan
         if src_nodata is not None and np.isfinite(src_nodata):
             arr[np.isclose(arr, float(src_nodata))] = np.nan
-        arr[np.isclose(arr, 0.0)] = np.nan
 
         frame_grids.append({
             'index': idx,
@@ -687,6 +675,10 @@ def debias_s1_metadata_frames(
     if not any_adjusted:
         return metadata_arr, []
 
+    srs = osgeo.osr.SpatialReference()
+    srs.SetFromUserInput(str(proj))
+    fallback_wkt = srs.ExportToWkt()
+
     adj_sources = []
     temp_paths = []
     gtiff_drv = osgeo.gdal.GetDriverByName('GTiff')
@@ -697,10 +689,6 @@ def debias_s1_metadata_frames(
     )
 
     for item in frame_grids:
-        if item['offset'] == 0.0:
-            adj_sources.append(item['source'])
-            continue
-
         tif_path = os.path.join(
             out_dir, f"temp_{ifg}_debias_f{item['index']:02d}.tif"
         )
@@ -709,12 +697,19 @@ def debias_s1_metadata_frames(
             if os.path.exists(path_to_rm):
                 os.remove(path_to_rm)
 
+        frame_wkt = fallback_wkt
+        if item['proj']:
+            frame_srs = osgeo.osr.SpatialReference()
+            if frame_srs.SetFromUserInput(str(item['proj'])) == 0:
+                frame_wkt = frame_srs.ExportToWkt()
+
         nbands, h, w = item['arr'].shape
         ds_out = gtiff_drv.Create(
             tif_path, w, h, nbands, osgeo.gdal.GDT_Float32
         )
         ds_out.SetGeoTransform(item['gt'])
-        ds_out.SetProjection(item['proj'])
+        if frame_wkt:
+            ds_out.SetProjection(frame_wkt)
         for b_idx in range(nbands):
             band = ds_out.GetRasterBand(b_idx + 1)
             band.WriteArray(item['arr'][b_idx].astype(np.float32))

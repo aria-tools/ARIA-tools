@@ -3286,12 +3286,30 @@ def finalize_metadata(outname, bbox_bounds, arrres, dem_bounds, prods_TOTbbox,
                 f'for {outname}. Cube ranges (ymin, ymax, xmin, xmax, '
                 f'hmin, hmax)={cube_ranges}; query ranges={point_ranges}')
 
+        # Fill coarse-cube NaN border nodes strictly in 2D per height level
+        # so trilinear cells overlapping valid UNW margins do not drop to NaN
+        # and never couple horizontally to 3D DEM elevation (e.g. water bodies).
+        cube_filled = data_array.copy()
+        for b_idx in range(cube_filled.shape[0]):
+            band_slice = cube_filled[b_idx]
+            invalid_mask = ~np.isfinite(band_slice)
+            if np.any(invalid_mask) and not np.all(invalid_mask):
+                nearest_idx = scipy.ndimage.distance_transform_edt(
+                    invalid_mask,
+                    return_distances=False,
+                    return_indices=True,
+                )
+                cube_filled[b_idx] = band_slice[tuple(nearest_idx)]
+
         interper = scipy.interpolate.RegularGridInterpolator(
             (latitudeMeta, longitudeMeta, heightsMeta),
-            data_array.transpose(1, 2, 0),
-            fill_value=np.nan, bounds_error=False)
+            cube_filled.transpose(1, 2, 0),
+            fill_value=None,
+            bounds_error=False,
+        )
 
         out_interpolated = interper(pnts)
+        cube_filled = None
 
         valid_interpolated = np.isfinite(out_interpolated)
         if not np.any(valid_interpolated):
