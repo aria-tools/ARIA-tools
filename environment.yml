@@ -31,6 +31,7 @@ dependencies:
   - rioxarray
   - requests
   - scipy>1.10.0
+  - setuptools_scm>=8  # package version from the git tag
   - shapely
   - tile_mate>=0.0.12
   - xarray

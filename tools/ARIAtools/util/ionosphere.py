@@ -14,6 +14,7 @@ from typing import Optional
 import ARIAtools.util.stitch
 import numpy as np
 import osgeo
+import scipy.ndimage
 import xarray as xr
 
 GUNW_LAYERS = {
@@ -79,21 +80,81 @@ def _get_overlay(xr_ds1, xr_ds2):
     return S, N, W, E
 
 
-def _get_median_offsets2frames(xr_data_list, xr_mask_list, ix1, ix2):
+def _as_bool(mask):
+    """Mask values as booleans; NaN and values below 0.5 are False."""
+    return np.nan_to_num(np.asarray(mask, dtype=np.float32), nan=0.0) > 0.5
+
+
+def _get_median_offsets2frames(xr_data_list, xr_mask_list, ix1, ix2,
+                               seam_width=30, max_gap=500):
+    """
+    Offset to add to frame ix2 so that it matches frame ix1.
+
+    Where the two frames have valid pixels in common, the offset is the
+    median difference over those pixels. NISAR frames abut rather than
+    overlap, and the edge mask removes a band of pixels on both sides of
+    the seam, so two frames can have no valid pixel in common. The offset
+    is then estimated across the seam: each valid pixel of frame ix2 that
+    lies within seam_width pixels of the gap is paired with the nearest
+    valid pixel of frame ix1, and the median of the differences is used.
+
+    Returns 0.0, with a warning, if the frames have no valid pixels within
+    max_gap pixels of each other.
+    """
     S, N, W, E = _get_overlay(xr_data_list[ix1], xr_data_list[ix2])
 
-    # Get overlap
-    get_key = list(xr_data_list[ix1].data_vars.keys())[0]
-    cropped_ds1 = xr_data_list[ix1][get_key].sel(y=slice(N, S), x=slice(W, E)).copy()
-    cropped_mask1 = xr_mask_list[ix1].mask.sel(y=slice(N, S), x=slice(W, E)).copy()
-    ds1 = np.ma.masked_array(cropped_ds1.values, mask=~cropped_mask1.values)
+    def _crop(ix):
+        key = list(xr_data_list[ix].data_vars.keys())[0]
+        data = xr_data_list[ix][key].sel(y=slice(N, S), x=slice(W, E))
+        mask = xr_mask_list[ix].mask.sel(y=slice(N, S), x=slice(W, E))
+        return data, mask
 
-    get_key = list(xr_data_list[ix2].data_vars.keys())[0]
-    cropped_ds2 = xr_data_list[ix2][get_key].sel(y=slice(N, S), x=slice(W, E)).copy()
-    cropped_mask2 = xr_mask_list[ix2].mask.sel(y=slice(N, S), x=slice(W, E)).copy()
-    ds2 = np.ma.masked_array(cropped_ds2.values, mask=~cropped_mask2.values)
+    data1, mask1 = _crop(ix1)
+    data2, mask2 = _crop(ix2)
+    if data1.size == 0 or data2.size == 0:
+        LOGGER.warning('Ionosphere frames do not overlap: stitching them '
+                       'without an offset')
+        return 0.0
 
-    return np.nanmedian((ds1 - ds2).filled(fill_value=np.nan))
+    # The frame grids can be shifted by a fraction of a pixel: resample
+    # frame ix2 and both masks to the grid of frame ix1 (nearest pixel)
+    xcoord = xr_data_list[ix1].x.values
+    ycoord = xr_data_list[ix1].y.values
+    tolerance = 0.51 * max(abs(float(xcoord[1] - xcoord[0])),
+                           abs(float(ycoord[1] - ycoord[0])))
+    regrid = dict(method='nearest', tolerance=tolerance)
+    data2 = data2.reindex_like(data1, **regrid)
+    mask1 = mask1.reindex_like(data1, fill_value=False, **regrid)
+    mask2 = mask2.reindex_like(data1, fill_value=False, **regrid)
+
+    arr1 = data1.values
+    arr2 = data2.values
+    valid1 = np.isfinite(arr1) & _as_bool(mask1.values)
+    valid2 = np.isfinite(arr2) & _as_bool(mask2.values)
+
+    common = valid1 & valid2
+    if common.any():
+        return float(np.median(arr1[common] - arr2[common]))
+
+    if not valid1.any() or not valid2.any():
+        LOGGER.warning('No valid ionosphere pixels where the frames '
+                       'overlap: stitching them without an offset')
+        return 0.0
+
+    # No pixel is valid in both frames: estimate the offset across the seam
+    dist, (iy, ix) = scipy.ndimage.distance_transform_edt(
+        ~valid1, return_indices=True)
+    gap = float(dist[valid2].min())
+    if gap > max_gap:
+        LOGGER.warning('Ionosphere frames are %.0f pixels apart: stitching '
+                       'them without an offset', gap)
+        return 0.0
+    near = valid2 & (dist <= gap + seam_width)
+    offset = float(np.median(arr1[iy[near], ix[near]] - arr2[near]))
+    LOGGER.info('Ionosphere frames have no valid pixels in common: offset '
+                '%.3f estimated across a %.0f-pixel gap from %d pixels',
+                offset, gap, near.sum())
+    return offset
 
 
 def stitch_ionosphere_frames(
@@ -203,6 +264,11 @@ def stitch_ionosphere_frames(
     #         by using only reliable areas (connctedComponents != 0)
     for ix1, ix2 in zip(sorted_ix[:-1], sorted_ix[1:]):
         diff = _get_median_offsets2frames(iono_xr_list, mask_xr_list, ix1, ix2)
+        if not np.isfinite(diff):
+            # adding NaN would erase the whole frame
+            LOGGER.warning('Could not estimate the ionosphere offset '
+                           'between frames: stitching them without one')
+            diff = 0.0
         get_key = list(iono_xr_list[ix2].data_vars.keys())[0]
         iono_xr_list[ix2][get_key] += diff
 
@@ -245,6 +311,10 @@ def stitch_ionosphere_frames(
         surface = np.ma.masked_array(surface, mask=np.isnan(combined_iono[0]))
         combined_iono_arr = surface.filled(fill_value=0.0)
         del surface
+
+    # combine_data_to_single returns float64: keep stitched and
+    # single-frame outputs in float32
+    combined_iono_arr = combined_iono_arr.astype(np.float32)
 
     return combined_iono_arr, combined_iono[1], combined_iono[2]
 
