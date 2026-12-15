@@ -1,0 +1,9 @@
+[build-system]
+requires = ["setuptools>=64", "setuptools_scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools_scm]
+# The package version comes from the latest git tag (v1.6.1 -> 1.6.1;
+# later commits give 1.6.2.devN+g<commit>). Without git history it comes
+# from .git_archival.txt, which GitHub fills in for source archives, or
+# from SETUPTOOLS_SCM_PRETEND_VERSION, which the conda-forge recipe sets.
