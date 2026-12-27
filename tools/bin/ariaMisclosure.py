@@ -10,7 +10,9 @@
 import argparse
 import logging
 
-import ARIAtools.computeMisclosure
+import matplotlib.pyplot as plt
+
+import ARIAtools.stack
 import ARIAtools.util.log
 
 from pandas.plotting import register_matplotlib_converters
@@ -156,7 +158,7 @@ def create_parser():
 
 def main(inps=None):
     # Gather arguments
-    parser = createParser()
+    parser = create_parser()
     args = parser.parse_args()
 
     log_level = {
@@ -165,7 +167,7 @@ def main(inps=None):
     logging.basicConfig(level=log_level, format=ARIAtools.util.log.FORMAT)
 
     # Load data based on data type
-    dataStack = ARIATools.stack.Stack(
+    dataStack = ARIAtools.stack.Stack(
         imgfile=args.imgfile, workdir=args.workdir, startDate=args.startDate,
         endDate=args.endDate, excludePairs=args.excludePairs,
         verbose=args.verbose)
