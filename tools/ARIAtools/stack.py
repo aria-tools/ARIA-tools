@@ -12,7 +12,7 @@ import logging
 import datetime
 import scipy.stats
 
-import osgeo
+import osgeo.gdal
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -153,7 +153,7 @@ class Stack:
         self.tripletEpochs = [
             epoch for epoch in self.epochs if epoch >= self.startDate]
         self.tripletEpochs = [
-            epoch for epoch in self.epochs if epoch <= self.endDate]
+            epoch for epoch in self.tripletEpochs if epoch <= self.endDate]
         self.nTripletEpochs = len(self.tripletEpochs)
 
         # Update start and end dates
@@ -162,8 +162,8 @@ class Stack:
 
         # Ticks for plots
         self.dateTicks = pd.date_range(
-            self.startDate - timedelta(days=30),
-            self.endDate + timedelta(days=30), freq='MS')
+            self.startDate - datetime.timedelta(days=30),
+            self.endDate + datetime.timedelta(days=30), freq='MS')
         self.dateTickLabels = [
             date.strftime('%Y-%m') for date in self.dateTicks]
 
@@ -567,7 +567,7 @@ class Stack:
         edges = np.concatenate([
             img[:, 0].flatten(), img[0, :].flatten(), img[-1, :].flatten(),
             img[:, -1].flatten()])
-        backgroundValue = scipy.stats.mode(edges)[0][0]
+        backgroundValue = scipy.stats.mode(edges, keepdims=False)[0]
         return backgroundValue
 
     def __imgClipValues__(self, img, percentiles):
@@ -733,8 +733,8 @@ class Stack:
 
         # Format x-axis
         dates = pd.date_range(
-            self.startDate - timedelta(days=30),
-            self.endDate + timedelta(days=30), freq='MS')
+            self.startDate - datetime.timedelta(days=30),
+            self.endDate + datetime.timedelta(days=30), freq='MS')
         dateLabels = [date.strftime('%Y-%m') for date in dates]
         self.cumAbsMscSeriesAx.set_xticklabels(
             self.dateTickLabels, rotation=90)
@@ -764,6 +764,10 @@ class Stack:
             qx, qy = queryXY
             qLon, qLat = self.XY2LoLa(queryXY[0], queryXY[1])
 
+        else:
+            # No query point given, so there is no time history to plot yet
+            return
+
         LOGGER.debug(
             'Query point: X %s / Y %s; Lon %.4f / Lat %.4f',
             qx, qy, qLon, qLat)
@@ -788,8 +792,8 @@ class Stack:
 
         # Format x-axis
         dates = pd.date_range(
-            self.startDate - timedelta(days=30),
-            self.endDate + timedelta(days=30), freq='MS')
+            self.startDate - datetime.timedelta(days=30),
+            self.endDate + datetime.timedelta(days=30), freq='MS')
         dateLabels = [date.strftime('%Y-%m') for date in dates]
         self.cumAbsMscSeriesAx.set_xticklabels(
             self.dateTickLabels, rotation=90)
